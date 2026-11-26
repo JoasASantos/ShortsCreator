@@ -150,6 +150,7 @@ export const es: Dictionary = {
     videoModeHint: "el resumen condensa contenido largo",
     narrateOver: "Narrar por encima",
     summarize: "Resumir y cortar lo destacado",
+    textcard: "Texto + clip",
     instruction: "Instrucción para este vídeo",
     instructionHint: "de qué quieres que hable",
     instructionPlaceholder:

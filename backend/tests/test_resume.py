@@ -108,7 +108,12 @@ def test_resume_without_a_saved_background_falls_back_to_the_background_stage():
     warnings: list[str] = []
     dirty, script, narration, background = orchestrator._load_resume(  # noqa: SLF001
         "job_bg", job_dir, lambda m, level="info": warnings.append(m))
-    assert dirty == set(orchestrator.CASCADE["fundo"])
+    # the missing background is ADDED to the request, it does not replace it:
+    # the caller asked for new captions, and answering with the background
+    # stage alone would rebuild the video around the previous captions without
+    # saying so.
+    assert dirty == set(orchestrator.CASCADE["legendas"]) | set(orchestrator.CASCADE["fundo"])
+    assert "legendas" in dirty, "the captions the caller asked for are still redone"
     assert background is None
     assert narration is not None, "the narration is still reused"
     assert any("background" in w for w in warnings)
@@ -205,3 +210,70 @@ def test_cascade_invalidates_every_dependent_stage():
     # editing the narration on disk does not re-synthesize the voice
     assert "voz" not in orchestrator.CASCADE["narracao_editada"]
     assert "legendas" in orchestrator.CASCADE["narracao_editada"]
+
+
+@needs_ffmpeg
+def test_captions_survive_a_resume_that_skips_the_caption_stage():
+    """Redoing only the background must not strip the captions.
+
+    The .ass file and the overlay PNGs are built by `legendas` and burned by
+    `render`, but they lived in local variables of the run. A resume from
+    `fundo` leaves `legendas` out by design, so the render used to compose with
+    an empty overlay list: no captions, no watermark, no title, no error, and a
+    QA pass — the text was simply gone from the finished video.
+    """
+    job_dir = _prepare("job_legendas_disco")
+    (job_dir / "captions.ass").write_text("[Script Info]\n", encoding="utf-8")
+    overlay_dir = job_dir / "overlays"
+    overlay_dir.mkdir(parents=True, exist_ok=True)
+    (overlay_dir / "cap_0000.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    (overlay_dir / "watermark.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    (job_dir / "overlays.json").write_text(json.dumps([
+        {"file": "watermark.png", "start": 0.0, "end": 9.0,
+         "x": 766, "y": 186, "kind": "watermark"},
+        {"file": "cap_0000.png", "start": 0.0, "end": 1.6,
+         "x": 110, "y": 1408, "kind": "caption"},
+        # an entry whose image was cleaned up must not sink the whole reload
+        {"file": "gone.png", "start": 2.0, "end": 3.0,
+         "x": 0, "y": 0, "kind": "caption"},
+    ]), encoding="utf-8")
+
+    ass_path, overlays = orchestrator.saved_captions(job_dir)
+    assert ass_path == job_dir / "captions.ass"
+    assert [o.kind for o in overlays] == ["watermark", "caption"]
+    assert (overlays[0].x, overlays[0].y) == (766, 186)
+    assert overlays[1].end == 1.6
+
+
+def test_saved_captions_on_a_job_that_never_made_any():
+    job_dir = settings.job_dir("job_sem_legenda")
+    ass_path, overlays = orchestrator.saved_captions(job_dir)
+    assert ass_path is None and overlays == []
+
+
+@needs_ffmpeg
+def test_resuming_from_captions_and_background_redoes_both():
+    """`legendas` and `fundo` are siblings: neither invalidates the other, so
+    an edit touching both cannot be collapsed into one root without dropping
+    whichever side loses."""
+    job_dir = _prepare("job_dois_estagios")
+    orchestrator.request_resume("job_dois_estagios", ["legendas", "fundo"])
+
+    dirty, script, narration, background = orchestrator._load_resume(  # noqa: SLF001
+        "job_dois_estagios", job_dir, lambda m, level="info": None)
+
+    assert {"legendas", "fundo", "render"} <= dirty
+    assert "voz" not in dirty, "the narration is still reused"
+    assert narration is not None
+    # rebuilt by the fundo stage, so it is not loaded from disk
+    assert background is None
+
+
+@needs_ffmpeg
+def test_a_single_stage_is_still_accepted_as_a_bare_string():
+    job_dir = _prepare("job_um_estagio")
+    orchestrator.request_resume("job_um_estagio", "legendas")
+    dirty, _, _, background = orchestrator._load_resume(  # noqa: SLF001
+        "job_um_estagio", job_dir, lambda m, level="info": None)
+    assert dirty == set(orchestrator.CASCADE["legendas"])
+    assert background is not None, "the saved background is reused"

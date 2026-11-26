@@ -230,7 +230,8 @@ def _overlay_safe_area(manifest: Path, duration: float,
 
 def audit(video: Path, ass_path: Path | None = None,
           expected_duration: float | None = None,
-          fmt=None) -> QAReport:
+          fmt=None,
+          skip_checks: set[str] | None = None) -> QAReport:
     """Judge the finished file.
 
     `fmt` is the frame it was meant to be — the vertical short unless told
@@ -471,6 +472,9 @@ def audit(video: Path, ass_path: Path | None = None,
             check="tamanho_arquivo", severity="aviso",
             message=f"{size_mb} MB is large for a mobile upload.",
             fix="Raise the CRF to 22-23."))
+
+    if skip_checks:
+        issues = [i for i in issues if i.check not in skip_checks]
 
     penalty = sum(SEVERITY_WEIGHT[i.severity] for i in issues)
     score = max(0, 100 - penalty)

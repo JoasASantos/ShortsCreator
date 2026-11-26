@@ -149,6 +149,7 @@ export const zh: Dictionary = {
     videoModeHint: "摘要模式会压缩长内容",
     narrateOver: "在画面上配音",
     summarize: "总结并剪出精华",
+    textcard: "文字 + 剪辑",
     instruction: "本视频的指令",
     instructionHint: "你希望它讲什么",
     instructionPlaceholder:

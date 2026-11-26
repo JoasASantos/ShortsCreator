@@ -108,7 +108,7 @@ export interface JobInput {
   // come from transcribing what was actually said.
   // avatar: a talking presenter reads the script — the provider renders both
   // the picture and the voice, so there is no TTS stage either.
-  edit_mode: "narrar_por_cima" | "resumo" | "meu_video" | "avatar" | "dublar" | "dialogo";
+  edit_mode: "narrar_por_cima" | "resumo" | "meu_video" | "avatar" | "dublar" | "dialogo" | "textcard";
   angle: string;
   instruction: string;
   niche: string;

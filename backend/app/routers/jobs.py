@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse
 
 from .. import db, worker
 from ..config import settings
-from ..pipeline import llm, orchestrator
+from ..pipeline import categorias, llm, orchestrator
 from ..schemas import JobInput, ScriptEdit, ScriptSegment, ShortScript
 
 router = APIRouter(prefix="/api/jobs", tags=["jobs"])
@@ -49,6 +49,13 @@ def create_job(job: JobInput):
     has_source = bool(job.source.strip()) or bool(job.attachments)
     if job.source_type != "imagem" and not has_source:
         raise HTTPException(400, "Provide a URL, topic, text or repository, or upload a file.")
+    # Validado aqui e não no schema: a lista de categorias vive no pipeline, e
+    # um 422 de pydantic com 14 chaves diz menos que esta frase.
+    if job.categoria not in ("auto", "nenhuma"):
+        try:
+            categorias.parse(job.categoria)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
     job_id = db.create_job(job.model_dump())
     worker.enqueue(job_id)
     return {"job_id": job_id, "status": "queued"}
@@ -317,9 +324,11 @@ FIELD_STAGE = {
     "voice_id": "voz",
     "background": "fundo",
     "background_query": "fundo",
+    "background_fill": "fundo",
     "scroll": "fundo",
     "caption_style": "legendas",
     "caption_position": "legendas",
+    "caption_size": "legendas",
     "caption_offset": "legendas",
     "watermark": "legendas",
     "watermark_position": "legendas",
@@ -374,12 +383,22 @@ def edit_job(job_id: str, edit: ScriptEdit):
         (settings.job_dir(job_id) / "script_override.json").write_text(
             script.model_dump_json(indent=2), encoding="utf-8")
 
-    for field in ("voice_id", "caption_style", "caption_position", "caption_offset",
+    for field in ("voice_id", "caption_style", "caption_position", "caption_size",
+                  "caption_offset",
                   "music", "music_track", "music_volume", "watermark",
                   "watermark_position", "watermark_size", "watermark_opacity",
-                  "background", "background_query", "scroll"):
+                  "background", "background_query", "background_fill",
+                  "scroll"):
         if field in changes:
             setattr(job, field, changes[field])
+
+    # O que foi mexido aqui fica marcado como escolha do usuário: a categoria
+    # preenche lacuna, não corrige gosto, e sem essa marca uma edição para o
+    # valor que também é o default do schema é desfeita no próximo render.
+    tocados = [f for f in changes if f in JobInput.model_fields]
+    if edit.segments is not None:
+        tocados.append("segments")
+    job.fixado = sorted(set(job.fixado) | set(tocados))
 
     db.update_job(job_id, input_json=json.dumps(job.model_dump()),
                   error=None, qa_json=None)
@@ -391,18 +410,26 @@ def edit_job(job_id: str, edit: ScriptEdit):
     # earliest stage its fields touch. Falls back to the full pipeline when
     # the artifacts needed to resume are not there.
     job_dir = settings.job_dir(job_id)
-    wanted = "voz" if edit.segments is not None else _earliest_stage(changes)
+    # every stage the change set touches, not just the earliest: `legendas` and
+    # `fundo` are independent, so collapsing them to one root silently dropped
+    # whichever side lost (new captions kept, new background ignored, or the
+    # other way round).
+    wanted = ({"voz"} if edit.segments is not None
+              else {FIELD_STAGE[f] for f in changes if f in FIELD_STAGE})
     resumed_from = None
+    stages: list[str] = []
     if wanted:
         available = orchestrator.resumable_stage(job_dir)
         if available in STAGE_ORDER:
             # never resume later than what is actually on disk
-            resumed_from = min(wanted, available, key=STAGE_ORDER.index)
-            orchestrator.request_resume(job_id, resumed_from)
+            stages = sorted({min(one, available, key=STAGE_ORDER.index)
+                             for one in wanted}, key=STAGE_ORDER.index)
+            orchestrator.request_resume(job_id, stages)
+            resumed_from = stages[0]
 
     worker.enqueue(job_id)
     return {"job_id": job_id, "status": "queued", "applied": sorted(changes),
-            "resumed_from": resumed_from}
+            "resumed_from": resumed_from, "stages": stages}
 
 
 @router.delete("/{job_id}/edit")

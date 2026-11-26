@@ -8,7 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from . import db, worker
 from .config import settings
 from .pipeline import doctor
-from .routers import (avatar, clips, connectors, films, generators, jobs,
+from .routers import (avatar, categorias, clips, connectors, films, generators, jobs,
                       models as models_router,
                       livecuts, longform, metrics, music, outputs, publish, reels,
                       trends, uploads, voices, services, recycle, moldes, fundos, elenco)
@@ -46,6 +46,7 @@ app.include_router(recycle.router)
 app.include_router(moldes.router)
 app.include_router(fundos.router)
 app.include_router(elenco.router)
+app.include_router(categorias.router)
 
 
 @app.on_event("startup")

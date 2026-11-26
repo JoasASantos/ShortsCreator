@@ -150,6 +150,7 @@ export const ru: Dictionary = {
     videoModeHint: "пересказ сжимает длинный материал",
     narrateOver: "Озвучить поверх",
     summarize: "Пересказать и вырезать главное",
+    textcard: "Текст + клип",
     instruction: "Указание для этого видео",
     instructionHint: "о чём именно говорить",
     instructionPlaceholder:

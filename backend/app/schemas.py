@@ -27,7 +27,7 @@ ScrollStyle = Literal["nenhum", "texto", "pan", "codigo"]
 # dublar: the words already exist — transcribe, translate, speak over the
 # original timing. No script is written.
 EditMode = Literal["narrar_por_cima", "resumo", "meu_video", "avatar",
-                   "dublar", "dialogo", "tutorial"]
+                   "dublar", "dialogo", "tutorial", "textcard"]
 
 # Which angle the script should take on the material. It changes what the
 # SUBJECT is: "describe the scene" differs from "talk about the work, using
@@ -50,6 +50,13 @@ BackgroundMode = Literal[
     "codigo_scroll", "ia_video", "ia_imagem", "site_scroll",
     "video_fundo", "upload",
 ]
+
+
+# Categoria do conteúdo: "auto" classifica pelo texto do post (ver
+# pipeline.categorias), "nenhuma" desliga a classificação e deixa o job
+# exatamente como foi montado, e uma chave "tema:tipo" ("gta6:easter_egg")
+# força aquela categoria.
+Categoria = str
 
 
 class JobInput(BaseModel):
@@ -97,11 +104,25 @@ class JobInput(BaseModel):
         description="Free-form instruction of what to do in this video, in natural language",
     )
     niche: Niche = "generico"
+    # "auto" | "nenhuma" | "<tema>:<tipo>" — ver pipeline.categorias.KEYS
+    categoria: Categoria = "auto"
+    # Campos que o usuário mexeu na mão depois de o job existir (vêm de
+    # /edit). A categoria nunca escreve por cima deles: ela só preenche o que
+    # ninguém escolheu. Sem isso, escolher na mão exatamente o valor que já é
+    # o default do schema é indistinguível de não ter escolhido, e a categoria
+    # desfaz a edição no próximo render — foi o que aconteceu ao trocar
+    # background_fill para "desfoque", que é o default, e ver o fundo voltar
+    # para "preencher" sozinho.
+    fixado: list[str] = []
     language: str = "pt-BR"
     voice_id: str | None = None
     duration: int = 45
     caption_style: Literal["karaoke", "bloco", "palavra"] = "karaoke"
     caption_position: Literal["centro", "baixo", "topo"] = "centro"
+    # Caption height in pixels. 0 = the format's own default (92px on a
+    # vertical short). Lower it when the captions should read as subtitles
+    # under the action instead of as the hook.
+    caption_size: int = 0
     scroll: ScrollStyle = "nenhum"
     background: BackgroundMode = "auto"
     background_query: str = ""
@@ -188,6 +209,7 @@ class ScriptEdit(BaseModel):
     voice_id: str | None = None
     caption_style: str | None = None
     caption_position: str | None = None
+    caption_size: int | None = None
     caption_offset: float | None = None
     music: bool | None = None
     music_track: str | None = None
@@ -198,6 +220,7 @@ class ScriptEdit(BaseModel):
     watermark_opacity: float | None = None
     background: str | None = None
     background_query: str | None = None
+    background_fill: str | None = None
     scroll: str | None = None
 
 

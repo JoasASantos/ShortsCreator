@@ -9,6 +9,7 @@ from __future__ import annotations
 import httpx
 import pytest
 
+from app.config import settings
 from app.pipeline import tts
 
 from conftest import needs_ffmpeg
@@ -251,6 +252,7 @@ def test_a_short_in_english_is_not_read_by_a_brazilian_voice(tmp_path, monkeypat
     EDGE_VOICE is a single pt-BR name, so an English script was narrated by a
     Brazilian voice reading English words."""
     asked: list[str] = []
+    monkeypatch.setattr(settings, "tts_provider", "edge")
     monkeypatch.setattr(tts, "_edge", lambda text, out, voice, log:
                         asked.append(voice.get("provider_voice_id", ""))
                         or tts.Narration(out, 2.0, []))
@@ -273,6 +275,7 @@ def test_a_chosen_voice_is_never_overridden_by_the_language(tmp_path, monkeypatc
     """A registered voice is a deliberate choice — someone who cloned their own
     voice and writes a short in English wants their voice, accent and all."""
     asked: list[str] = []
+    monkeypatch.setattr(settings, "tts_provider", "edge")
     monkeypatch.setattr(tts, "_edge", lambda text, out, voice, log:
                         asked.append(voice.get("provider_voice_id", ""))
                         or tts.Narration(out, 2.0, []))
@@ -280,6 +283,35 @@ def test_a_chosen_voice_is_never_overridden_by_the_language(tmp_path, monkeypatc
     tts.synthesize("a sentence", tmp_path / "n.mp3",
                    {"provider_voice_id": "pt-BR-AntonioNeural"}, language="en")
     assert asked == ["pt-BR-AntonioNeural"]
+
+
+def test_a_paid_provider_is_not_handed_an_edge_voice_name(tmp_path, monkeypatch):
+    """The bug: with no voice chosen, the language default was injected whatever
+    the provider was. That default names an edge-tts voice, and fish.audio takes
+    the same field as its `reference_id` -- so it answered 400 "Reference not
+    found" and every job that did not pick a voice died at the `voz` stage."""
+    asked: list[str] = []
+    monkeypatch.setattr(settings, "tts_provider", "fishaudio")
+    monkeypatch.setattr(tts, "_fishaudio", lambda text, out, voice, log:
+                        asked.append(voice.get("provider_voice_id", ""))
+                        or tts.Narration(out, 2.0, []))
+
+    tts.synthesize("uma frase", tmp_path / "n.mp3", None, language="pt-BR")
+    assert asked == [""], "the provider picks its own default voice"
+
+
+def test_a_voice_registered_for_a_paid_provider_is_still_used(tmp_path, monkeypatch):
+    asked: list[str] = []
+    monkeypatch.setattr(settings, "tts_provider", "fishaudio")
+    monkeypatch.setattr(tts, "_fishaudio", lambda text, out, voice, log:
+                        asked.append(voice.get("provider_voice_id", ""))
+                        or tts.Narration(out, 2.0, []))
+
+    tts.synthesize("uma frase", tmp_path / "n.mp3",
+                   {"provider": "fishaudio",
+                    "provider_voice_id": "5497e90cdf4440ce9a92b5a5cd393422"},
+                   language="pt-BR")
+    assert asked == ["5497e90cdf4440ce9a92b5a5cd393422"]
 
 
 def test_an_unknown_language_falls_back_to_the_configured_voice(tmp_path, monkeypatch):

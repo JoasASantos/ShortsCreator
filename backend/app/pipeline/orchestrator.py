@@ -7,12 +7,14 @@ from __future__ import annotations
 
 import json
 import shutil
+from dataclasses import replace
 from pathlib import Path
 
 from .. import db
 from ..config import settings
 from ..schemas import JobInput, ShortScript
-from . import (avatar, broll, captions, cover as cover_mod, dialogo, dub,
+from . import (avatar, broll, captions, categorias, cover as cover_mod, dialogo,
+               dub, textcard,
                fundos,
                highlights,
                imagegen, ingest, llm, notify, overlays as overlay_mod, qa,
@@ -57,14 +59,24 @@ RESUME_STAGES = {
 }
 
 
-def request_resume(job_id: str, stage: str) -> None:
+def request_resume(job_id: str, stage) -> None:
     """Marks where the next run should resume from. Consumed (and deleted) by
     run_job; if the required artifacts do not exist, the pipeline runs in full
-    as it always does."""
-    if stage not in RESUME_STAGES:
-        raise ValueError(f"Invalid stage to resume from: {stage}")
+    as it always does.
+
+    Takes one stage or several. `legendas` and `fundo` are siblings, not steps
+    in a line: neither invalidates the other, so an edit that touches both
+    cannot be expressed as a single root. Asking for one of them alone meant
+    the other change was dropped without a word.
+    """
+    stages = [stage] if isinstance(stage, str) else list(stage)
+    if not stages:
+        raise ValueError("No stage to resume from")
+    for one in stages:
+        if one not in RESUME_STAGES:
+            raise ValueError(f"Invalid stage to resume from: {one}")
     (settings.job_dir(job_id) / "resume.json").write_text(
-        json.dumps({"from": stage}), encoding="utf-8")
+        json.dumps({"from": stages}), encoding="utf-8")
 
 
 def resumable_stage(job_dir: Path) -> str | None:
@@ -97,12 +109,14 @@ def _load_resume(job_id: str, job_dir: Path, log) -> tuple[set[str], ShortScript
     if not marker.exists():
         return everything
     try:
-        stage = json.loads(marker.read_text(encoding="utf-8")).get("from", "")
+        raw = json.loads(marker.read_text(encoding="utf-8")).get("from", "")
     except json.JSONDecodeError:
-        stage = ""
+        raw = ""
     marker.unlink(missing_ok=True)
-    root = RESUME_STAGES.get(stage)
-    if root is None or root == "script":
+    # a marker written before this accepted several stages holds a bare string
+    stages = [raw] if isinstance(raw, str) else [str(x) for x in raw]
+    roots = [RESUME_STAGES[one] for one in stages if one in RESUME_STAGES]
+    if not roots or "script" in roots:
         return everything
 
     override = job_dir / "script_override.json"
@@ -114,7 +128,7 @@ def _load_resume(job_id: str, job_dir: Path, log) -> tuple[set[str], ShortScript
     short = ShortScript(**json.loads(script_file.read_text(encoding="utf-8")))
 
     narration = None
-    if root != "voz":
+    if "voz" not in roots:
         meta = job_dir / "narration.json"
         audio = job_dir / "narration.mp3"
         if not (meta.exists() and audio.exists()):
@@ -133,15 +147,57 @@ def _load_resume(job_id: str, job_dir: Path, log) -> tuple[set[str], ShortScript
     # the render needs it: without recovering the file, the composition was
     # getting None.
     background = None
-    if root in ("legendas", "render"):
+    if "fundo" not in roots:
         background = saved_background(job_dir)
         if background is None:
             log("Resume requested with no saved background — redoing from the "
-                "background stage", "warn")
-            return set(CASCADE["fundo"]), short, narration, None
+                "background stage too", "warn")
+            # add the stage rather than replace the request: the captions or
+            # render the caller asked for are still wanted
+            roots.append("fundo")
 
-    log(f"Resuming from: {stage}")
-    return set(CASCADE[root]), short, narration, background
+    dirty: set[str] = set()
+    for one in roots:
+        dirty |= CASCADE[one]
+    log(f"Resuming from: {', '.join(sorted(set(roots)))}")
+    return dirty, short, narration, background
+
+
+def saved_captions(job_dir: Path) -> tuple[Path | None, list]:
+    """Caption artifacts left by a previous run: the .ass file and the PNGs.
+
+    They are produced by the `legendas` stage and consumed by `render`, and the
+    two are not always dirty together -- redoing only the background keeps the
+    captions, by design (CASCADE["fundo"] leaves `legendas` out). But both were
+    held in local variables of the run, so a run that skipped `legendas` burned
+    the video with an empty overlay list and no subtitle file: no captions, no
+    watermark, no title. Nothing raised, and QA has no earlier version to
+    compare against, so the job finished green with the text simply gone.
+
+    `compose` picks one of the two (libass when it has it, the PNGs otherwise),
+    so handing it both is what the `legendas` stage itself leaves behind.
+    """
+    ass = job_dir / "captions.ass"
+    ass_path = ass if ass.exists() else None
+
+    overlays_list: list = []
+    meta = job_dir / "overlays.json"
+    if meta.exists():
+        try:
+            rows = json.loads(meta.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            rows = []
+        for row in rows:
+            try:
+                image = job_dir / "overlays" / row["file"]
+                if not image.exists():
+                    continue
+                overlays_list.append(overlay_mod.Overlay(
+                    image, float(row["start"]), float(row["end"]),
+                    int(row["x"]), int(row["y"]), row.get("kind", "caption")))
+            except (KeyError, TypeError, ValueError):
+                continue
+    return ass_path, overlays_list
 
 
 def _probes_ok(path: Path | None, probe) -> bool:
@@ -197,6 +253,47 @@ def saved_background(job_dir: Path) -> Path | None:
     return None
 
 
+def _resolve_categoria(job: JobInput, job_dir: Path, log) -> None:
+    """Decide a categoria do clipe e escreve os defaults dela no job.
+
+    Roda antes de tudo porque o `edit_mode` sai daqui. O resultado fica em
+    `categoria.json` no diretório do job: sem isso, "por que esse clipe veio
+    sem narração?" só se responde relendo o log inteiro.
+    """
+    if job.categoria == "nenhuma":
+        return
+
+    probed: dict = {}
+    source_url = job.source.strip()
+    want_probe = ingest.is_url(source_url) and ingest.is_video_url(source_url)
+    if want_probe:
+        probed = categorias.probe(source_url)
+        if probed:
+            log(f"Sonda do post: {probed.get('title', '')[:120]}")
+
+    has_video = bool(job.attachments) or job.source_type == "video" or want_probe
+    if job.categoria == "auto":
+        result = categorias.classify(categorias.signals(job, probed),
+                                     has_video=has_video)
+    else:
+        try:
+            result = categorias.forced(job.categoria)
+        except ValueError as exc:
+            log(f"Categoria ignorada: {exc}", "aviso")
+            return
+
+    handle = probed.get("handle", "")
+    if handle:
+        result = replace(result, handle=handle, titulo=probed.get("title", ""))
+
+    changed = categorias.apply_to(job, result, log)
+    (job_dir / "categoria.json").write_text(json.dumps({
+        "categoria": result.categoria, "tema": result.tema, "tipo": result.tipo,
+        "score": result.score, "motivo": result.motivo,
+        "handle": result.handle, "aplicou": changed,
+    }, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
 def run_job(job_id: str) -> dict:
     row = db.get_job(job_id)
     if row is None:
@@ -215,6 +312,11 @@ def run_job(job_id: str) -> dict:
         log(f"Stage: {name}")
 
     try:
+        # A categoria resolve PRIMEIRO, antes do dispatch logo abaixo: é ela
+        # que escolhe o `edit_mode`, e o dispatch já lê esse campo. Classificar
+        # depois seria classificar um job que já foi para outra montagem.
+        _resolve_categoria(job, job_dir, log)
+
         # A recording of your own has neither a script to write nor a voice to
         # synthesize: the audio and the words are already in the file. It is a
         # different pipeline, not a variation of this one — but it writes the
@@ -243,6 +345,9 @@ def run_job(job_id: str) -> dict:
 
         if job.edit_mode == tutorial.MODE:
             return tutorial.run(job_id, job, job_dir, log, stage)
+
+        if job.edit_mode == textcard.MODE:
+            return textcard.run(job_id, job, job_dir, log, stage)
 
         render.ensure_ffmpeg()
 
@@ -311,6 +416,7 @@ def run_job(job_id: str) -> dict:
                 ass_path = captions.build_ass(
                     caption_words, job_dir / "captions.ass",
                     style=job.caption_style, position=job.caption_position,
+                    font_size=job.caption_size or None,
                     title=short.title if job.title_overlay else "",
                     watermark=job.watermark,
                     watermark_position=job.watermark_position,
@@ -324,7 +430,8 @@ def run_job(job_id: str) -> dict:
                     overlay_dir = job_dir / "overlays"
                     overlays_list = overlay_mod.render_captions(
                         caption_words, overlay_dir,
-                        style=job.caption_style, position=job.caption_position)
+                        style=job.caption_style, position=job.caption_position,
+                        font_size=job.caption_size or None)
                     title_ov = (overlay_mod.render_title(short.title, overlay_dir)
                                 if job.title_overlay else None)
                     mark_ov = overlay_mod.render_watermark(
@@ -345,6 +452,14 @@ def run_job(job_id: str) -> dict:
                 # the final name varies (scroll, padding): noted for the resume
                 (job_dir / "background.json").write_text(
                     json.dumps({"path": str(background)}), encoding="utf-8")
+
+            if "render" in dirty and "legendas" not in dirty:
+                # the captions were built by an earlier run and still apply;
+                # without this the composition below burns none of them
+                ass_path, overlays_list = saved_captions(job_dir)
+                log(f"Captions reused from the previous run: "
+                    f"{len(overlays_list)} overlays"
+                    f"{', captions.ass' if ass_path else ''}")
 
             if "render" in dirty:
                 stage("render")

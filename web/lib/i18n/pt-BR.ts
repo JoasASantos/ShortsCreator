@@ -157,6 +157,7 @@ export const ptBR = {
     videoModeHint: "resumo condensa um conteúdo longo",
     narrateOver: "Narrar por cima",
     summarize: "Resumir e cortar destaques",
+    textcard: "Texto + clipe",
     instruction: "Instrução para este vídeo",
     instructionHint: "o que você quer que ele fale",
     instructionPlaceholder:

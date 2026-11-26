@@ -79,7 +79,15 @@ def synthesize(text: str, out_path: Path, voice: dict | None = None,
     by the language of the script."""
     voice = voice or {}
     provider = voice.get("provider") or settings.tts_provider
-    if language and not voice.get("provider_voice_id") and not voice.get("provider"):
+    # `default_voice_for` names an edge-tts voice ("pt-BR-AntonioNeural"), so it
+    # is only a default when edge is the provider that will actually run.
+    # Handing that name to a paid provider as its own voice id is a hard
+    # failure there -- fish.audio answers "Reference not found" and the job
+    # dies at the `voz` stage, which is every job that did not pick a voice.
+    # With the id left empty each provider uses its own default instead, which
+    # is what an unchosen voice should get.
+    if (provider == "edge" and language
+            and not voice.get("provider_voice_id") and not voice.get("provider")):
         voice = {**voice, "provider_voice_id": default_voice_for(language)}
     narration = _synthesize_with(provider, text, out_path, voice, log)
 

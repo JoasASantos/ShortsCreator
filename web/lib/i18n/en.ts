@@ -150,6 +150,7 @@ export const en: Dictionary = {
     videoModeHint: "summary condenses long content",
     narrateOver: "Narrate over it",
     summarize: "Summarize and cut highlights",
+    textcard: "Text + clip",
     instruction: "Instruction for this video",
     instructionHint: "what you want it to talk about",
     instructionPlaceholder:

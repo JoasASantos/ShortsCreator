@@ -350,6 +350,7 @@ export default function NovoShort() {
                       options={[
                         { value: "narrar_por_cima", label: t.newJob.narrateOver },
                         { value: "resumo", label: t.newJob.summarize },
+                        { value: "textcard", label: t.newJob.textcard },
                       ]}
                     />
                     {hasVideoUpload ? (
